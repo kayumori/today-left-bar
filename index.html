@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>今日の残り時間</title>
+    <script>
+    // テーマの決定順は 前回スイッチで選んだ設定 → ?theme= → ダーク。
+    // 描画前に確定させてチラつきを防ぐ
+    (function () {
+        var t;
+        try { t = localStorage.getItem('todayleft-theme'); } catch (x) {}
+        if (t !== 'dark' && t !== 'light') {
+            try {
+                var p = new URLSearchParams(location.search).get('theme');
+                if (p === 'dark' || p === 'light') t = p;
+            } catch (x) {}
+        }
+        document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark');
+    })();
+    </script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        /* ダーク（既定）。色と内壁はタスクタイマーと同じ値にそろえる */
+        :root {
+            --page:  #202020;
+            --card:  #2a2a2a;
+            --bd:    #ffffff;
+            --fg:    #ffffff;
+            --mute:  rgba(255, 255, 255, 0.5);
+            --track: rgba(255, 255, 255, 0.12);
+            --fill:  #ffffff;
+            --field: rgba(255, 255, 255, 0.06);
+            --sw:    #7c7c7c;
+            --inset: inset 0 3px 13px rgba(0, 0, 0, 0.55),
+                     inset 0 -2px 9px rgba(0, 0, 0, 0.35);
+            --rim:
+                linear-gradient(180deg, rgba(0,0,0,0.46) 0%, rgba(0,0,0,0.15) 9%, rgba(0,0,0,0) 26%),
+                linear-gradient(0deg,   rgba(0,0,0,0.30) 0%, rgba(0,0,0,0.09) 8%, rgba(0,0,0,0) 22%),
+                linear-gradient(90deg,  rgba(0,0,0,0.26) 0%, rgba(0,0,0,0) 5%),
+                linear-gradient(270deg, rgba(0,0,0,0.26) 0%, rgba(0,0,0,0) 5%);
+        }
+        html[data-theme="light"] {
+            --page:  #ffffff;
+            --card:  #f6f6f6;
+            --bd:    #d5d5d5;
+            --fg:    #1a1a1a;
+            --mute:  rgba(26, 26, 26, 0.45);
+            --track: rgba(0, 0, 0, 0.09);
+            --fill:  #1a1a1a;
+            --field: rgba(0, 0, 0, 0.035);
+            --sw:    #c0c0c0;
+            --inset: inset 0 3px 12px rgba(0, 0, 0, 0.10),
+                     inset 0 -2px 8px rgba(0, 0, 0, 0.05);
+            --rim:
+                linear-gradient(180deg, rgba(0,0,0,0.13) 0%, rgba(0,0,0,0.04) 9%, rgba(0,0,0,0) 24%),
+                linear-gradient(0deg,   rgba(0,0,0,0.08) 0%, rgba(0,0,0,0.02) 8%, rgba(0,0,0,0) 20%),
+                linear-gradient(90deg,  rgba(0,0,0,0.07) 0%, rgba(0,0,0,0) 5%),
+                linear-gradient(270deg, rgba(0,0,0,0.07) 0%, rgba(0,0,0,0) 5%);
+        }
+
+        /* iframeの地色は既定が白なので、必ず塗る */
+        html { background: var(--page); }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans JP', sans-serif;
+            background: var(--page);
+            color: var(--fg);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 10px;
+        }
+
+        .card {
+            position: relative;
+            z-index: 0;
+            width: 100%;
+            display: flex;
+            align-items: center;
+            gap: 28px;
+            padding: 16px 52px 16px 30px;
+            background: var(--card);
+            border: 2px solid var(--bd);
+            border-radius: 12px;
+            box-shadow: var(--inset);
+        }
+        .card::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            z-index: -1;
+            border-radius: inherit;
+            pointer-events: none;
+            background: var(--rim);
+        }
+
+        /* 左：残り時間 */
+        .left { flex: none; display: flex; flex-direction: column; gap: 2px; min-width: 150px; }
+        .cap { font-size: 12px; font-weight: 600; color: var(--mute); letter-spacing: 0.06em; white-space: nowrap; }
+        .big {
+            font-size: 36px;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+            font-variant-numeric: tabular-nums;
+            line-height: 1.1;
+            white-space: nowrap;
+        }
+        .big .sep { opacity: 0.5; font-size: 0.72em; padding: 0 1px; }
+        .big.done { font-size: 20px; padding: 8px 0 5px; }
+
+        /* 中：バー */
+        .mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 9px; }
+        .track {
+            position: relative;
+            height: 10px;
+            border-radius: 5px;
+            background: var(--track);
+            overflow: hidden;
+        }
+        .fill {
+            position: absolute;
+            left: 0; top: 0; bottom: 0;
+            width: 0;
+            border-radius: 5px;
+            background: var(--fill);
+        }
+        /* 1時間ごとの目盛り。バーの上に細い切れ目として入れる */
+        .ticks { position: absolute; inset: 0; pointer-events: none; }
+        .ticks i { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--card); }
+
+        .ends { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+        .tm {
+            font: inherit;
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--mute);
+            font-variant-numeric: tabular-nums;
+            background: var(--field);
+            border: 1px solid transparent;
+            border-radius: 5px;
+            padding: 2px 6px;
+            cursor: pointer;
+            -webkit-appearance: none;
+            appearance: none;
+            color-scheme: dark;
+        }
+        html[data-theme="light"] .tm { color-scheme: light; }
+        .tm:hover { border-color: var(--track); color: var(--fg); }
+        .tm:focus { outline: none; border-color: var(--mute); color: var(--fg); }
+        .tm::-webkit-calendar-picker-indicator { display: none; }
+
+        /* 右：進み具合 */
+        .pct {
+            flex: none;
+            font-size: 22px;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            min-width: 64px;
+            text-align: right;
+        }
+        .pct small { font-size: 0.6em; color: var(--mute); margin-left: 2px; }
+
+        /* ライト・ダークの切り替えスイッチ（タスクタイマーと同じ） */
+        .tg {
+            position: absolute;
+            right: 11px;
+            bottom: 9px;
+            z-index: 1;
+            width: 30px;
+            height: 17px;
+            padding: 0;
+            border: 1px solid var(--sw);
+            border-radius: 9px;
+            background: none;
+            cursor: pointer;
+            opacity: 0.45;
+            -webkit-appearance: none;
+            appearance: none;
+            transition: opacity 0.18s;
+        }
+        .tg:hover, .tg:focus-visible { opacity: 1; }
+        .tg:focus-visible { outline: 2px solid var(--sw); outline-offset: 2px; }
+        .tg i {
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            width: 11px;
+            height: 11px;
+            border-radius: 50%;
+            background: var(--sw);
+            transition: transform 0.22s cubic-bezier(0.3, 0.9, 0.4, 1);
+        }
+        html:not([data-theme="light"]) .tg i { transform: translateX(13px); }
+
+        /* 狭い埋め込みでは、残り時間とパーセントを上に並べ、バーを下へ回す */
+        @media (max-width: 560px) {
+            .card { flex-wrap: wrap; gap: 10px 16px; padding: 12px 20px 14px; }
+            .left { min-width: 0; }
+            .big { font-size: 28px; }
+            .pct { margin-left: auto; align-self: flex-end; }
+            .mid { flex-basis: 100%; order: 3; }
+            .tg { right: 8px; bottom: auto; top: 8px; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .tg i { transition: none; }
+        }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <div class="left">
+            <div class="cap" id="cap">今日の残り</div>
+            <div class="big" id="big">0:00:00</div>
+        </div>
+        <div class="mid">
+            <div class="track"><div class="fill" id="fill"></div><div class="ticks" id="ticks"></div></div>
+            <div class="ends">
+                <input class="tm" id="st" type="time" aria-label="始める時間" title="クリックで変更">
+                <input class="tm" id="en" type="time" aria-label="終える時間" title="クリックで変更">
+            </div>
+        </div>
+        <div class="pct" id="pct">0<small>%</small></div>
+        <button class="tg" id="tg" type="button" role="switch" aria-checked="true" aria-label="ライト・ダークの切り替え"><i></i></button>
+    </div>
+    <script>
+    (function () {
+        var st = document.getElementById('st'),
+            en = document.getElementById('en'),
+            cap = document.getElementById('cap'),
+            big = document.getElementById('big'),
+            fill = document.getElementById('fill'),
+            ticks = document.getElementById('ticks'),
+            pct = document.getElementById('pct');
+
+        // 時間の決定順は 画面で変えた設定 → ?start= / ?end= → 9:00〜18:00
+        var re = /^([01]?\d|2[0-3]):[0-5]\d$/;
+        function pick(key, param, def) {
+            var v;
+            try { v = localStorage.getItem(key); } catch (x) {}
+            if (v && re.test(v)) return pad(v);
+            try { v = new URLSearchParams(location.search).get(param); } catch (x) {}
+            if (v && re.test(v)) return pad(v);
+            return def;
+        }
+        function pad(v) { var p = v.split(':'); return ('0' + p[0]).slice(-2) + ':' + p[1]; }
+        st.value = pick('todayleft-start', 'start', '09:00');
+        en.value = pick('todayleft-end', 'end', '18:00');
+
+        function mins(v) { var p = v.split(':'); return +p[0] * 60 + +p[1]; }
+        // 終わりが始まり以前なら日をまたぐ勤務とみなす（例 22:00〜06:00）
+        function span() {
+            var s = mins(st.value), e = mins(en.value);
+            if (e <= s) e += 1440;
+            return [s, e];
+        }
+
+        function hms(sec) {
+            sec = Math.max(0, Math.ceil(sec));
+            var h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+            return h + '<span class="sep">:</span>' + ('0' + m).slice(-2) + '<span class="sep">:</span>' + ('0' + s).slice(-2);
+        }
+
+        function drawTicks() {
+            var r = span(), len = r[1] - r[0], html = '';
+            // 最初の「ちょうど○時」から1時間ごと。端には打たない
+            var first = Math.ceil(r[0] / 60) * 60;
+            for (var t = first; t < r[1]; t += 60) {
+                if (t <= r[0]) continue;
+                html += '<i style="left:' + ((t - r[0]) / len * 100) + '%"></i>';
+            }
+            ticks.innerHTML = html;
+        }
+
+        var last = '';
+        function tick() {
+            var n = new Date();
+            var now = n.getHours() * 60 + n.getMinutes() + n.getSeconds() / 60 + n.getMilliseconds() / 60000;
+            var r = span(), s = r[0], e = r[1];
+            // 日をまたぐ勤務で、日付が変わったあとの時間帯
+            if (e > 1440 && now < e - 1440) now += 1440;
+
+            var capText, bigHtml, ratio, done = false;
+            if (now < s) {
+                capText = '始めるまで';
+                bigHtml = hms((s - now) * 60);
+                ratio = 0;
+            } else if (now < e) {
+                capText = '今日の残り';
+                bigHtml = hms((e - now) * 60);
+                ratio = (now - s) / (e - s);
+            } else {
+                capText = '今日の分は終わり';
+                bigHtml = 'おつかれさまでした';
+                ratio = 1;
+                done = true;
+            }
+
+            if (cap.textContent !== capText) cap.textContent = capText;
+            if (big.innerHTML !== bigHtml) big.innerHTML = bigHtml;
+            big.classList.toggle('done', done);
+            fill.style.width = (ratio * 100).toFixed(3) + '%';
+            var p = Math.floor(ratio * 100) + '<small>%</small>';
+            if (p !== last) { pct.innerHTML = p; last = p; }
+        }
+
+        function save(el, key) {
+            el.addEventListener('change', function () {
+                if (!re.test(el.value)) return;
+                try { localStorage.setItem(key, el.value); } catch (x) {}
+                drawTicks();
+                tick();
+            });
+        }
+        save(st, 'todayleft-start');
+        save(en, 'todayleft-end');
+
+        // 入力欄のどこを押しても時間の選択が開くようにする
+        [st, en].forEach(function (el) {
+            el.addEventListener('click', function () { try { el.showPicker(); } catch (x) {} });
+        });
+
+        drawTicks();
+        tick();
+        setInterval(tick, 250);
+
+        // テーマ切り替え。選んだ結果は次に開いたときも残す
+        var root = document.documentElement, tg = document.getElementById('tg');
+        function isDark() { return root.getAttribute('data-theme') !== 'light'; }
+        function markTheme() {
+            tg.setAttribute('aria-checked', isDark() ? 'true' : 'false');
+            tg.title = isDark() ? 'ライトモードにする' : 'ダークモードにする';
+        }
+        tg.addEventListener('click', function () {
+            root.setAttribute('data-theme', isDark() ? 'light' : 'dark');
+            markTheme();
+            try { localStorage.setItem('todayleft-theme', isDark() ? 'dark' : 'light'); } catch (x) {}
+        });
+        markTheme();
+    })();
+    </script>
+</body>
+</html>
