@@ -62,6 +62,8 @@
 
         /* iframeの地色は既定が白なので、必ず塗る */
         html { background: var(--page); }
+        /* 埋め込み枠より中身が高いと右にスクロールバーが出るので、はみ出しは切る */
+        html, body { height: 100%; overflow: hidden; }
 
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans JP', sans-serif;
@@ -70,7 +72,6 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            min-height: 100vh;
             padding: 10px;
         }
 
@@ -131,26 +132,21 @@
         .ticks { position: absolute; inset: 0; pointer-events: none; }
         .ticks i { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--card); }
 
-        .ends { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-        .tm {
-            font: inherit;
-            font-size: 12px;
+        /* バーの下の目盛り数字。枠や背景は付けず、目盛りの位置にそっと置く */
+        .ruler { position: relative; height: 13px; }
+        .ruler span {
+            position: absolute;
+            top: 0;
+            transform: translateX(-50%);
+            font-size: 10.5px;
             font-weight: 600;
             color: var(--mute);
             font-variant-numeric: tabular-nums;
-            background: var(--field);
-            border: 1px solid transparent;
-            border-radius: 5px;
-            padding: 2px 6px;
-            cursor: pointer;
-            -webkit-appearance: none;
-            appearance: none;
-            color-scheme: dark;
+            letter-spacing: 0.02em;
+            white-space: nowrap;
         }
-        html[data-theme="light"] .tm { color-scheme: light; }
-        .tm:hover { border-color: var(--track); color: var(--fg); }
-        .tm:focus { outline: none; border-color: var(--mute); color: var(--fg); }
-        .tm::-webkit-calendar-picker-indicator { display: none; }
+        .ruler span:first-child { transform: none; }
+        .ruler span:last-child { transform: translateX(-100%); }
 
         /* 右：進み具合 */
         .pct {
@@ -217,45 +213,34 @@
         </div>
         <div class="mid">
             <div class="track"><div class="fill" id="fill"></div><div class="ticks" id="ticks"></div></div>
-            <div class="ends">
-                <input class="tm" id="st" type="time" aria-label="始める時間" title="クリックで変更">
-                <input class="tm" id="en" type="time" aria-label="終える時間" title="クリックで変更">
-            </div>
+            <div class="ruler" id="ruler"></div>
         </div>
         <div class="pct" id="pct">0<small>%</small></div>
         <button class="tg" id="tg" type="button" role="switch" aria-checked="true" aria-label="ライト・ダークの切り替え"><i></i></button>
     </div>
     <script>
     (function () {
-        var st = document.getElementById('st'),
-            en = document.getElementById('en'),
-            cap = document.getElementById('cap'),
+        var cap = document.getElementById('cap'),
             big = document.getElementById('big'),
             fill = document.getElementById('fill'),
             ticks = document.getElementById('ticks'),
+            ruler = document.getElementById('ruler'),
             pct = document.getElementById('pct');
 
-        // 時間の決定順は 画面で変えた設定 → ?start= / ?end= → 9:00〜18:00
-        var re = /^([01]?\d|2[0-3]):[0-5]\d$/;
-        function pick(key, param, def) {
-            var v;
-            try { v = localStorage.getItem(key); } catch (x) {}
-            if (v && re.test(v)) return pad(v);
-            try { v = new URLSearchParams(location.search).get(param); } catch (x) {}
-            if (v && re.test(v)) return pad(v);
-            return def;
-        }
-        function pad(v) { var p = v.split(':'); return ('0' + p[0]).slice(-2) + ':' + p[1]; }
-        st.value = pick('todayleft-start', 'start', '09:00');
-        en.value = pick('todayleft-end', 'end', '18:00');
+        // 既定は一日まるごと（0時〜24時）。入力なしで誰でもそのまま使える。
+        // 仕事の時間で数えたい人だけ ?start=09:00&end=18:00 を付ける
+        var re = /^([01]?\d|2[0-3]):[0-5]\d$/, S = 0, E = 1440;
+        try {
+            var q = new URLSearchParams(location.search), a = q.get('start'), b = q.get('end');
+            if (a && b && re.test(a) && re.test(b)) {
+                S = mins(a); E = mins(b);
+                if (E <= S) E += 1440; // 22:00〜06:00 のように日をまたぐ時間
+            }
+        } catch (x) {}
+        var whole = S === 0 && E === 1440;
 
         function mins(v) { var p = v.split(':'); return +p[0] * 60 + +p[1]; }
-        // 終わりが始まり以前なら日をまたぐ勤務とみなす（例 22:00〜06:00）
-        function span() {
-            var s = mins(st.value), e = mins(en.value);
-            if (e <= s) e += 1440;
-            return [s, e];
-        }
+        function hm(m) { m = m % 1440; return Math.floor(m / 60) + ':' + ('0' + m % 60).slice(-2); }
 
         function hms(sec) {
             sec = Math.max(0, Math.ceil(sec));
@@ -263,34 +248,36 @@
             return h + '<span class="sep">:</span>' + ('0' + m).slice(-2) + '<span class="sep">:</span>' + ('0' + s).slice(-2);
         }
 
-        function drawTicks() {
-            var r = span(), len = r[1] - r[0], html = '';
-            // 最初の「ちょうど○時」から1時間ごと。端には打たない
-            var first = Math.ceil(r[0] / 60) * 60;
-            for (var t = first; t < r[1]; t += 60) {
-                if (t <= r[0]) continue;
-                html += '<i style="left:' + ((t - r[0]) / len * 100) + '%"></i>';
+        // 目盛り：一日のときは6時間ごとに数字、1時間ごとに切れ目。仕事の時間なら両端だけ数字
+        (function () {
+            var len = E - S, t, tk = '', rl = '';
+            for (t = Math.ceil(S / 60) * 60; t < E; t += 60) {
+                if (t > S) tk += '<i style="left:' + ((t - S) / len * 100) + '%"></i>';
             }
-            ticks.innerHTML = html;
-        }
+            if (whole) {
+                for (t = 0; t <= 24; t += 6) rl += '<span style="left:' + (t / 24 * 100) + '%">' + t + '</span>';
+            } else {
+                rl = '<span style="left:0">' + hm(S) + '</span><span style="left:100%">' + hm(E) + '</span>';
+            }
+            ticks.innerHTML = tk;
+            ruler.innerHTML = rl;
+        })();
 
         var last = '';
         function tick() {
             var n = new Date();
             var now = n.getHours() * 60 + n.getMinutes() + n.getSeconds() / 60 + n.getMilliseconds() / 60000;
-            var r = span(), s = r[0], e = r[1];
-            // 日をまたぐ勤務で、日付が変わったあとの時間帯
-            if (e > 1440 && now < e - 1440) now += 1440;
+            if (E > 1440 && now < E - 1440) now += 1440;
 
             var capText, bigHtml, ratio, done = false;
-            if (now < s) {
+            if (now < S) {
                 capText = '始めるまで';
-                bigHtml = hms((s - now) * 60);
+                bigHtml = hms((S - now) * 60);
                 ratio = 0;
-            } else if (now < e) {
+            } else if (now < E) {
                 capText = '今日の残り';
-                bigHtml = hms((e - now) * 60);
-                ratio = (now - s) / (e - s);
+                bigHtml = hms((E - now) * 60);
+                ratio = (now - S) / (E - S);
             } else {
                 capText = '今日の分は終わり';
                 bigHtml = 'おつかれさまでした';
@@ -306,23 +293,6 @@
             if (p !== last) { pct.innerHTML = p; last = p; }
         }
 
-        function save(el, key) {
-            el.addEventListener('change', function () {
-                if (!re.test(el.value)) return;
-                try { localStorage.setItem(key, el.value); } catch (x) {}
-                drawTicks();
-                tick();
-            });
-        }
-        save(st, 'todayleft-start');
-        save(en, 'todayleft-end');
-
-        // 入力欄のどこを押しても時間の選択が開くようにする
-        [st, en].forEach(function (el) {
-            el.addEventListener('click', function () { try { el.showPicker(); } catch (x) {} });
-        });
-
-        drawTicks();
         tick();
         setInterval(tick, 250);
 
